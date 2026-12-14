@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Folder Sync</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #172620;
+      background: #edf2ee;
+      --paper: #fcfdfa;
+      --muted: #50665a;
+      --line: #cdd9cf;
+      --accent: #205542;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(52rem, calc(100% - 2rem)); margin: clamp(2rem, 8vh, 6rem) auto; }
+    h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.05; letter-spacing: -.055em; margin: 0 0 .6rem; }
+    p { margin: 0; color: var(--muted); }
+    form, .result { background: var(--paper); border: 1px solid var(--line); border-radius: 1rem; }
+    form { margin-top: 1.5rem; padding: clamp(1rem, 4vw, 1.75rem); }
+    .folders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem; }
+    .folder { display: grid; gap: .45rem; }
+    label { font-weight: 650; }
+    .path { display: flex; gap: .4rem; }
+    input[type="text"], button { font: inherit; border: 1px solid var(--line); border-radius: .55rem; min-height: 2.6rem; }
+    input[type="text"] { min-width: 0; width: 100%; padding: .5rem .65rem; background: white; color: inherit; }
+    input::placeholder { color: #586e60; }
+    button { padding: .5rem .8rem; font-weight: 650; color: var(--accent); background: white; cursor: pointer; }
+    button:hover:enabled { background: #e8f0ea; }
+    button:disabled { opacity: .48; cursor: default; }
+    :focus-visible { outline: 2px solid #337958; outline-offset: 3px; }
+    .option { display: flex; align-items: flex-start; gap: .55rem; margin-top: 1.15rem; }
+    .option input { width: 1.05rem; height: 1.05rem; margin: .25rem 0 0; accent-color: var(--accent); }
+    .option p { font-size: .875rem; }
+    .actions { display: flex; gap: .6rem; margin-top: 1.3rem; }
+    #sync { color: white; background: var(--accent); border-color: var(--accent); }
+    #sync:hover:enabled { background: #143f30; }
+    .result { margin-top: .9rem; padding: 1rem 1.25rem; }
+    #status { font-size: .95rem; }
+    #status.error { color: #9c302a; }
+    #activity, #log-note { margin-top: .35rem; font-size: .875rem; }
+    pre { margin: .75rem 0 0; padding-top: .75rem; border-top: 1px solid var(--line); max-height: 24rem; overflow: auto; font: .85rem/1.5 ui-monospace, Menlo, monospace; }
+    details { margin-top: .9rem; }
+    summary { width: fit-content; color: var(--accent); cursor: pointer; font-weight: 650; }
+    details p, details ul { margin: .55rem 0 0; font-size: .875rem; }
+    @media (max-width: 40rem) { .folders { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Folder Sync</h1>
+      <p>Copy missing files and folders in both directions. Save both versions of a conflict and skip symbolic links.</p>
+    </header>
+    <form id="folders" autocomplete="off">
+      <div class="folders">
+        <div class="folder">
+          <label for="left">Left folder</label>
+          <div class="path">
+            <input id="left" type="text" placeholder="Choose or paste a path" spellcheck="false">
+            <button type="button" data-pick="left" aria-label="Choose left folder">Choose…</button>
+          </div>
+        </div>
+        <div class="folder">
+          <label for="right">Right folder</label>
+          <div class="path">
+            <input id="right" type="text" placeholder="Choose or paste a path" spellcheck="false">
+            <button type="button" data-pick="right" aria-label="Choose right folder">Choose…</button>
+          </div>
+        </div>
+      </div>
+      <div class="option">
+        <input id="checksum" type="checkbox" checked aria-describedby="checksum-help">
+        <div>
+          <label for="checksum">Compare file contents</label>
+          <p id="checksum-help">Compare SHA-256 checksums for same-size files at the same path. Turn this off to skip files whose size and modification time match.</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="preview" type="submit" disabled>Preview</button>
+        <button id="sync" type="button" disabled>Sync</button>
+      </div>
+    </form>
+    <section class="result" aria-label="Results">
+      <p id="status" role="status">Choose the left and right folders to get started.</p>
+      <p id="activity" hidden></p>
+      <p id="log-note" hidden></p>
+      <pre id="output" tabindex="0" hidden></pre>
+      <details>
+        <summary>What the results mean</summary>
+        <p>Preview lists planned copies. Sync lists completed copies. The arrow after each code shows which side receives the copy.</p>
+        <ul>
+          <li><code>&gt;f+++++++</code> copies a regular file to the side where it’s missing.</li>
+          <li><code>&gt;fc......</code> copies the left version to the original path after saving the right version under the name shown.</li>
+          <li><code>cd+++++++</code> creates a missing folder.</li>
+          <li><strong>Conflict</strong> shows the extra filename that will hold one version in both folders. The left file keeps the original name. If a folder and file share a path, the folder keeps the name.</li>
+          <li><strong>Skipped symlink path</strong> means either side contains a symbolic link. Sync skips that path on both sides, including anything under a linked folder.</li>
+        </ul>
+      </details>
+    </section>
+  </main>
+  <script>
+    const form = document.querySelector('#folders');
+    const left = document.querySelector('#left');
+    const right = document.querySelector('#right');
+    const checksum = document.querySelector('#checksum');
+    const preview = document.querySelector('#preview');
+    const sync = document.querySelector('#sync');
+    const statusLine = document.querySelector('#status');
+    const activity = document.querySelector('#activity');
+    const logNote = document.querySelector('#log-note');
+    const output = document.querySelector('#output');
+    const visibleLogLines = 2000;
+    const standalone = location.protocol === 'file:';
+    let busy = false;
+    let previewed = false;
+
+    function updateControls() {
+      const blocked = busy || standalone;
+      for (const control of form.elements) control.disabled = blocked;
+      preview.disabled = blocked || !left.value || !right.value;
+      sync.disabled = preview.disabled || !previewed;
+      form.setAttribute('aria-busy', String(busy));
+    }
+
+    function show(message, details = '', error = false) {
+      statusLine.textContent = message;
+      statusLine.classList.toggle('error', error);
+      output.textContent = details;
+      output.hidden = !details;
+      activity.hidden = true;
+      logNote.hidden = true;
+    }
+
+    function settingsChanged() {
+      previewed = false;
+      updateControls();
+      show(preview.disabled ? 'Choose the left and right folders to get started.' : 'Preview the changes before syncing.');
+    }
+
+    async function request(action, data = {}) {
+      const response = await fetch(`/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      return response;
+    }
+
+    async function choose(button) {
+      busy = true;
+      updateControls();
+      try {
+        const { path } = await (await request('choose')).json();
+        if (path !== null) {
+          document.getElementById(button.dataset.pick).value = path;
+          previewed = false;
+        }
+        return path !== null;
+      } catch (error) {
+        show(error.message, '', true);
+        return false;
+      } finally {
+        busy = false;
+        updateControls();
+        button.focus();
+      }
+    }
+
+    async function readSync(response, onEvent) {
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = '';
+      let result;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) return result;
+        const records = (pending + value).split('\n');
+        pending = records.pop();
+        for (const record of records) {
+          const event = JSON.parse(record);
+          onEvent(event);
+          if (event.summary) result = event;
+        }
+      }
+    }
+
+    async function run(action) {
+      const dryRun = action === 'preview';
+      const started = performance.now();
+      const log = [];
+      let lineCount = 0;
+      let displayedCount = 0;
+      let totals = '';
+      let progress = '';
+      let connected = false;
+      busy = true;
+      previewed = false;
+      updateControls();
+      show(dryRun ? 'Preview running…' : 'Sync running…');
+      function elapsedTime() {
+        const seconds = Math.floor((performance.now() - started) / 1000);
+        return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+      }
+      function render() {
+        const phase = progress ? `Copying ${progress}`
+          : checksum.checked ? 'Checking file contents…' : 'Scanning folders…';
+        const message = `${elapsedTime()} elapsed · ${phase}`;
+        if (activity.textContent !== message) activity.textContent = message;
+        activity.hidden = false;
+        if (lineCount === displayedCount) return;
+        const atEnd = output.scrollHeight - output.clientHeight - output.scrollTop < 8;
+        output.textContent = log.slice(-visibleLogLines).join('\n');
+        output.hidden = false;
+        if (atEnd) output.scrollTop = output.scrollHeight;
+        displayedCount = lineCount;
+        logNote.hidden = lineCount <= visibleLogLines;
+        if (!logNote.hidden) logNote.textContent = `Showing the last ${visibleLogLines.toLocaleString()} of ${lineCount.toLocaleString()} output lines.`;
+      }
+      render();
+      const timer = setInterval(render, 250);
+      try {
+        const response = await request(action, {
+          left: left.value,
+          right: right.value,
+          checksum: checksum.checked,
+        });
+        connected = true;
+        const result = await readSync(response, ({ line, progress: transfer }) => {
+          if (typeof transfer === 'string') progress = transfer;
+          if (typeof line !== 'string') return;
+          log.push(line);
+          lineCount++;
+          if (log.length >= visibleLogLines + 100) log.splice(0, 100);
+        });
+        if (!result) throw new Error('Missing sync result.');
+        const { files, directories, conflicts, skipped } = result.summary;
+        const describe = (count, singular, plural) => `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+        totals = `${describe(files, 'file', 'files')} and ${describe(directories, 'folder', 'folders')} ${dryRun ? 'to copy' : 'copied'}`;
+        if (conflicts) totals += ` · ${describe(conflicts, 'conflict', 'conflicts')}`;
+        if (skipped) totals += ` · ${describe(skipped, 'path skipped', 'paths skipped')}`;
+        if (result.failed) {
+          statusLine.textContent = dryRun ? 'Preview finished with errors.' : 'Sync finished with errors.';
+          statusLine.classList.add('error');
+        } else {
+          previewed = dryRun;
+          const label = dryRun ? 'Preview complete.' : 'Sync complete.';
+          const resolution = dryRun ? 'Conflict copies are listed below.' : 'Conflict versions saved on both sides.';
+          statusLine.textContent = conflicts ? `${label} ${resolution}` : label;
+        }
+      } catch (error) {
+        statusLine.textContent = connected
+          ? `Connection to Folder Sync lost. ${dryRun ? 'Preview' : 'Sync'} may still be running.`
+          : error.message;
+        statusLine.classList.add('error');
+      } finally {
+        clearInterval(timer);
+        render();
+        activity.textContent = totals ? `${elapsedTime()} elapsed · ${totals}` : `${elapsedTime()} elapsed`;
+        busy = false;
+        updateControls();
+        (previewed ? sync : preview).focus();
+      }
+    }
+
+    form.addEventListener('input', settingsChanged);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!preview.disabled) run('preview');
+    });
+    sync.addEventListener('click', () => run('sync'));
+    for (const button of form.querySelectorAll('[data-pick]')) {
+      button.addEventListener('click', async () => {
+        if (await choose(button)) settingsChanged();
+      });
+    }
+    updateControls();
+    if (standalone) show('Start the app with python3 folder_sync.py, then open the local address it prints.');
+  </script>
+</body>
+</html>
